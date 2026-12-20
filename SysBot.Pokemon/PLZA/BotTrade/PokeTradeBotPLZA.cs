@@ -19,6 +19,7 @@ namespace SysBot.Pokemon;
 // ReSharper disable once ClassWithVirtualMembersNeverInherited.Global
 public class PokeTradeBotPLZA(PokeTradeHub<PA9> Hub, PokeBotState Config) : PokeRoutineExecutor9PLZA(Config), ICountBot, ITradeBot
 {
+    private DistributionCountdown.Counting? _countdown;
     public readonly TradeAbuseSettings AbuseSettings = Hub.Config.TradeAbuse;
 
     /// <summary>
@@ -1129,6 +1130,28 @@ public class PokeTradeBotPLZA(PokeTradeHub<PA9> Hub, PokeBotState Config) : Poke
             return PokeTradeResult.RecoverStart;
         }
 
+        DistributionCountdown.Counting? countdown = null;
+        var dist = Hub.Config.Distribution;
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(dist.DistributionCountdown, surpriseTrade: false))
+        {
+            var shownCode = poke.Code == 0 ? null : DistributionCountdown.FormatCode(poke.Code);
+            Log($"Distribution: counting down {DistributionCountdown.ClampLead(dist.CountdownSeconds, dist.CountdownNumbers)} seconds in the echo channels while entering Link Trade.");
+            countdown = DistributionCountdown.StartFor(poke.TradeData, surpriseTrade: false, dist.CountdownSeconds, dist.CountdownNumbers, shownCode, token);
+        }
+        _countdown = countdown;
+        await using var countdownScope = countdown;
+        try
+        {
+            return await PerformLinkCodeTradeCounted(sav, poke, token).ConfigureAwait(false);
+        }
+        finally
+        {
+            _countdown = null;
+        }
+    }
+
+    private async Task<PokeTradeResult> PerformLinkCodeTradeCounted(SAV9ZA sav, PokeTradeDetail<PA9> poke, CancellationToken token)
+    {
         // Enter Link Trade and code
         var result = await EnterLinkTradeAndCode(poke, poke.Code, token).ConfigureAwait(false);
 
@@ -1254,6 +1277,11 @@ public class PokeTradeBotPLZA(PokeTradeHub<PA9> Hub, PokeBotState Config) : Poke
         await Click(A, 0_500, token).ConfigureAwait(false);
 
         WaitAtBarrierIfApplicable(token);
+        if (_countdown is not null)
+        {
+            await _countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("Distribution: countdown reached now, searching.");
+        }
         await Click(A, 1_000, token).ConfigureAwait(false);
 
         poke.TradeSearching(this);

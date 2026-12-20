@@ -1318,6 +1318,12 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
             return PokeTradeResult.RecoverStart;
         }
 
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(Hub.Config.Distribution.DistributionCountdown, surpriseTrade: false))
+        {
+            if (!await EnterLinkTradeCounting(poke, token).ConfigureAwait(false))
+                return PokeTradeResult.RecoverStart;
+        }
+        else
         // Enter Link Trade and code
         if (!await EnterLinkTradeAndCode(poke, poke.Code, token).ConfigureAwait(false))
         {
@@ -1394,6 +1400,42 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
             if (startedEnterCode)
                 Hub.Config.Stream.EndEnterCode(this);
         }
+    }
+
+    private async Task<bool> EnterLinkTradeCounting(PokeTradeDetail<PK9> poke, CancellationToken token)
+    {
+        var cfg = Hub.Config.Distribution;
+        var code = cfg.NoCodeDistribution ? null : DistributionCountdown.FormatCode(poke.Code);
+        Log($"Distribution: counting down {DistributionCountdown.ClampLead(cfg.CountdownSeconds, cfg.CountdownNumbers)} seconds in the echo channels while entering Link Trade.");
+        var headline = DistributionCountdown.Headline(poke.TradeData, surpriseTrade: false, cfg.CountdownSeconds, cfg.CountdownNumbers, code);
+        var plan = DistributionCountdown.Plan(
+            headline,
+            DistributionCountdown.Now(surpriseTrade: false, code),
+            cfg.CountdownSeconds, cfg.CountdownNumbers);
+        var card = DistributionCountdown.HeadlineCard(poke.TradeData, surpriseTrade: false, cfg.CountdownSeconds, cfg.CountdownNumbers, code, headline);
+        await using var countdown = DistributionCountdown.Start(plan, DistributionCountdown.Poster(card), Task.Delay, token);
+
+        Log("Selecting Link Trade.");
+        TradeProgressChanged?.Invoke(24);
+        await Click(A, 1_500, token).ConfigureAwait(false);
+        await Click(X, 1_000, token).ConfigureAwait(false);
+        if (code is null)
+        {
+            await countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("No-code distribution: countdown reached now, opening the trade to anyone.");
+            await Click(A, 0_500, token).ConfigureAwait(false);
+            return true;
+        }
+
+        await Click(PLUS, 1_000, token).ConfigureAwait(false);
+        await Task.Delay(Hub.Config.Timings.ExtraTimeOpenCodeEntry, token).ConfigureAwait(false);
+        Log($"Entering Link Trade code: {poke.Code:0000 0000}...");
+        TradeProgressChanged?.Invoke(36);
+        await EnterLinkCode(poke.Code, Hub.Config, token).ConfigureAwait(false);
+        await countdown.UntilNowAsync().ConfigureAwait(false);
+        Log("Distribution: countdown reached now, searching.");
+        await Click(PLUS, 3_000, token).ConfigureAwait(false);
+        return true;
     }
 
     private async Task<PokeTradeResult> PerformNonBatchTrade(SAV9SV sav, PokeTradeDetail<PK9> poke, CancellationToken token)

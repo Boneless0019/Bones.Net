@@ -324,7 +324,22 @@ public class PokeTradeBotLGPE(PokeTradeHub<PB7> Hub, PokeBotState Config) : Poke
         await Click(A, 1000, token).ConfigureAwait(false);
         if (poke.Type == PokeTradeType.Random && Hub.Config.Distribution.NoCodeDistribution)
             Log("No-code distribution: selecting 3 Pikachu stamps.");
-        await EnterLinkCodeLG(poke, token);
+        var cfg = Hub.Config.Distribution;
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(cfg.DistributionCountdown, surpriseTrade: false))
+        {
+            var code = DistributionCountdown.FormatPictocode(poke.LGPETradeCode);
+            Log($"Distribution: counting down {DistributionCountdown.ClampLead(cfg.CountdownSeconds, cfg.CountdownNumbers)} seconds in the echo channels while entering the stamps.");
+            await using var countdown = DistributionCountdown.StartFor(poke.TradeData, surpriseTrade: false, cfg.CountdownSeconds, cfg.CountdownNumbers, code, token);
+            await EnterLinkCodeLG(poke, token, async t =>
+            {
+                await countdown.UntilNowAsync().ConfigureAwait(false);
+                Log("Distribution: countdown reached now, searching.");
+            }).ConfigureAwait(false);
+        }
+        else
+        {
+            await EnterLinkCodeLG(poke, token);
+        }
         poke.TradeSearching(this);
         Log($"Searching for user {poke.Trainer.TrainerName}");
         TradeProgressChanged?.Invoke(48);
@@ -729,7 +744,7 @@ public class PokeTradeBotLGPE(PokeTradeHub<PB7> Hub, PokeBotState Config) : Poke
         return PokeTradeResult.Success;
     }
 
-    private async Task EnterLinkCodeLG(PokeTradeDetail<PB7> poke, CancellationToken token)
+    private async Task EnterLinkCodeLG(PokeTradeDetail<PB7> poke, CancellationToken token, Func<CancellationToken, Task>? beforeLastStamp = null)
     {
         if (poke.LGPETradeCode == null || !poke.LGPETradeCode.Any())
         {
@@ -775,6 +790,8 @@ public class PokeTradeBotLGPE(PokeTradeHub<PB7> Hub, PokeBotState Config) : Poke
                     await Task.Delay(500, token).ConfigureAwait(false);
                 }
             }
+            if (beforeLastStamp is not null && codePosition == poke.LGPETradeCode.Count)
+                await beforeLastStamp(token).ConfigureAwait(false);
             await Click(A, 200, token).ConfigureAwait(false);
             await Task.Delay(500, token).ConfigureAwait(false);
             if ((int)pc <= 4)

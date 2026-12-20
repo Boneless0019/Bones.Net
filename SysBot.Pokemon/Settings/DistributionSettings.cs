@@ -55,5 +55,17 @@ public class DistributionSettings : ISynchronizationSetting
     [Category(Distribute), Description("Distribution Trade Link Code."), DisplayName("Trade Code")]
     public int TradeCode { get; set; } = 7196;
 
+    [Category(Distribute), Description("Posts a countdown card in the bot's echo channels (set with $aec) before a distribution trade starts so people can search at the same moment: the Pokémon card, then numbers a second apart, then \"now\" as the bot starts. Surprise Trade counts down before a Surprise Trade; Link Trade Distribution before an idle distribution Link Trade. Off by default."), DisplayName("Distribution Countdown")]
+    public DistributionCountdownMode DistributionCountdown { get; set; } = DistributionCountdownMode.Off;
+
+    [Category(Distribute), Description("Seconds from the first countdown message to \"now\" (at least the number of countdown numbers, at most 120). Each countdown adds this much time before the trade."), DisplayName("Countdown Seconds")]
+    public int CountdownSeconds { get; set; } = 15;
+
+    [Category(Distribute), Description("How many numbers are posted one a second at the end of the countdown (0 to 10). Discord lets a bot post about 5 messages in 5 seconds to one channel, so more than 5 can arrive late."), DisplayName("Countdown Numbers")]
+    public int CountdownNumbers { get; set; } = 5;
+
+    [Category(Distribute), Description("With the countdown on for Surprise Trade, also posts what came back and from whom when the Surprise Trade finishes, or that no partner was found."), DisplayName("Countdown Posts Result")]
+    public bool CountdownPostsResult { get; set; } = true;
+
     public override string ToString() => "Distribution Trade Settings";
 }

@@ -705,6 +705,16 @@ public class PokeTradeBotLA(PokeTradeHub<PA8> Hub, PokeBotState Config) : PokeRo
             return PokeTradeResult.RecoverStart;
         }
 
+        DistributionCountdown.Counting? countdown = null;
+        var dist = Hub.Config.Distribution;
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(dist.DistributionCountdown, surpriseTrade: false))
+        {
+            var shownCode = DistributionCountdown.FormatCode(poke.Code);
+            Log($"Distribution: counting down {DistributionCountdown.ClampLead(dist.CountdownSeconds, dist.CountdownNumbers)} seconds in the echo channels while entering Link Trade.");
+            countdown = DistributionCountdown.StartFor(poke.TradeData, surpriseTrade: false, dist.CountdownSeconds, dist.CountdownNumbers, shownCode, token);
+        }
+        await using var countdownScope = countdown;
+
         // Speak to the NPC to start a trade.
         Log("Speaking to Simona to start a trade.");
         await Click(A, 1_000, token).ConfigureAwait(false);
@@ -727,6 +737,11 @@ public class PokeTradeBotLA(PokeTradeHub<PA8> Hub, PokeBotState Config) : PokeRo
 
         // Wait for Barrier to trigger all bots simultaneously.
         WaitAtBarrierIfApplicable(token);
+        if (countdown is not null)
+        {
+            await countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("Distribution: countdown reached now, searching.");
+        }
         await Click(PLUS, 1_000, token).ConfigureAwait(false);
 
         poke.TradeSearching(this);

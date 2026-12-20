@@ -263,6 +263,42 @@ namespace SysBot.Pokemon.Discord
             return false; // Reached max number of retries without success.
         }
 
+        internal static Embed BuildCard(EchoCard card)
+        {
+            var embed = new EmbedBuilder().WithTitle(Truncate(card.Title, EmbedBuilder.MaxTitleLength));
+            if (!string.IsNullOrEmpty(card.Description))
+                embed.WithDescription(Truncate(card.Description, EmbedBuilder.MaxDescriptionLength));
+            if (card.Color is { } color)
+                embed.WithColor(new Color(color));
+            if (!string.IsNullOrEmpty(card.ThumbnailUrl))
+                embed.WithThumbnailUrl(card.ThumbnailUrl);
+            if (!string.IsNullOrEmpty(card.Footer))
+                embed.WithFooter(Truncate(card.Footer, 2048));
+            return embed.Build();
+        }
+
+        private static string Truncate(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";
+
+        private static async Task<bool> SendCardWithRetry(ISocketMessageChannel c, EchoCard card, int maxRetries = 3)
+        {
+            var embed = BuildCard(card);
+            for (var attempt = 1; attempt <= maxRetries; attempt++)
+            {
+                try
+                {
+                    await c.SendMessageAsync(embed: embed).ConfigureAwait(false);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LogUtil.LogError($"Failed to send a card to channel '{c.Name}' (Attempt {attempt}): {ex.Message}", nameof(AddEchoChannel));
+                    if (attempt < maxRetries)
+                        await Task.Delay(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                }
+            }
+            return false;
+        }
+
         private static async Task<bool> RaidEmbedAsync(ISocketMessageChannel c, byte[] bytes, string fileName, EmbedBuilder embed, int maxRetries = 2)
         {
             int retryCount = 0;
@@ -295,9 +331,12 @@ namespace SysBot.Pokemon.Discord
         {
             async void l(string msg) => await SendMessageWithRetry(c, msg).ConfigureAwait(false);
             async void rb(byte[] bytes, string fileName, EmbedBuilder embed) => await RaidEmbedAsync(c, bytes, fileName, embed).ConfigureAwait(false);
+            async void card(EchoCard e) => await SendCardWithRetry(c, e).ConfigureAwait(false);
 
-            EchoUtil.Forwarders.Add(l);
-            var entry = new EchoChannel(cid, c.Name, l, rb);
+            Action<string> text = l;
+            EchoUtil.Forwarders.Add(text);
+            EchoCards.AddSender(text, card);
+            var entry = new EchoChannel(cid, c.Name, text, rb);
             Channels.Add(cid, entry);
         }
 

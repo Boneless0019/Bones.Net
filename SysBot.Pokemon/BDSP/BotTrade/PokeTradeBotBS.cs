@@ -942,12 +942,27 @@ public class PokeTradeBotBS : PokeRoutineExecutor8BS, ICountBot, ITradeBot, IDis
             await SetBoxPokemonAbsolute(BoxStartOffset, toSend, token, sav).ConfigureAwait(false);
         }
 
+        DistributionCountdown.Counting? countdown = null;
+        var dist = Hub.Config.Distribution;
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(dist.DistributionCountdown, surpriseTrade: false))
+        {
+            var shownCode = dist.NoCodeDistribution ? null : DistributionCountdown.FormatCode(poke.Code);
+            Log($"Distribution: counting down {DistributionCountdown.ClampLead(dist.CountdownSeconds, dist.CountdownNumbers)} seconds in the echo channels while entering the Union Room.");
+            countdown = DistributionCountdown.StartFor(poke.TradeData, surpriseTrade: false, dist.CountdownSeconds, dist.CountdownNumbers, shownCode, token);
+        }
+        await using var countdownScope = countdown;
+
         // Enter Union Room. Shouldn't do anything if we're already there.
         if (!await EnterUnionRoomWithCode(poke.Type, poke.Code, token).ConfigureAwait(false))
         {
             // We don't know how far we made it in, so restart the game to be safe.
             await RestartGameBDSP(token).ConfigureAwait(false);
             return PokeTradeResult.RecoverEnterUnionRoom;
+        }
+        if (countdown is not null)
+        {
+            await countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("Distribution: countdown reached now, requesting a trade.");
         }
         await RequestUnionRoomTrade(token).ConfigureAwait(false);
         poke.TradeSearching(this);

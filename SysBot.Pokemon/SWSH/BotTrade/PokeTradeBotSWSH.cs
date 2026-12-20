@@ -712,6 +712,16 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
             await ResetTradePosition(token).ConfigureAwait(false);
         }
 
+        DistributionCountdown.Counting? countdown = null;
+        var dist = hub.Config.Distribution;
+        if (poke.Type == PokeTradeType.Random && DistributionCountdown.AppliesTo(dist.DistributionCountdown, surpriseTrade: false))
+        {
+            var shownCode = dist.NoCodeDistribution ? null : DistributionCountdown.FormatCode(poke.Code);
+            Log($"Distribution: counting down {DistributionCountdown.ClampLead(dist.CountdownSeconds, dist.CountdownNumbers)} seconds in the echo channels while entering Link Trade.");
+            countdown = DistributionCountdown.StartFor(poke.TradeData, surpriseTrade: false, dist.CountdownSeconds, dist.CountdownNumbers, shownCode, token);
+        }
+        await using var countdownScope = countdown;
+
         Log("Opening Y-Comm menu.");
 
         await Click(Y, 2_000, token).ConfigureAwait(false);
@@ -723,6 +733,11 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         if (poke.Type == PokeTradeType.Random && hub.Config.Distribution.NoCodeDistribution)
         {
             Log("No-code distribution: opening the trade to anyone.");
+            if (countdown is not null)
+            {
+                await countdown.UntilNowAsync().ConfigureAwait(false);
+                Log("No-code distribution: countdown reached now, opening the trade to anyone.");
+            }
             await Click(A, 1_500, token).ConfigureAwait(false);
             WaitAtBarrierIfApplicable(token);
         }
@@ -751,6 +766,11 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
 
             // Wait for Barrier to trigger all bots simultaneously.
             WaitAtBarrierIfApplicable(token);
+            if (countdown is not null)
+            {
+                await countdown.UntilNowAsync().ConfigureAwait(false);
+                Log("Distribution: countdown reached now, searching.");
+            }
             await Click(PLUS, 1_000, token).ConfigureAwait(false);
 
             hub.Config.Stream.EndEnterCode(this);
@@ -783,6 +803,8 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         }
         if (!partnerFound)
         {
+            if (countdown is not null && dist.CountdownPostsResult)
+                DistributionCountdown.Post(DistributionCountdown.NoPartner);
             await ResetTradePosition(token).ConfigureAwait(false);
             return PokeTradeResult.NoTrainerFound;
         }
@@ -1224,6 +1246,15 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         if (await CheckIfSoftBanned(token).ConfigureAwait(false))
             await UnSoftBan(token).ConfigureAwait(false);
 
+        DistributionCountdown.Counting? countdown = null;
+        var dist = hub.Config.Distribution;
+        if (DistributionCountdown.AppliesTo(dist.DistributionCountdown, surpriseTrade: true))
+        {
+            Log($"Surprise Trade: counting down {DistributionCountdown.ClampLead(dist.CountdownSeconds, dist.CountdownNumbers)} seconds in the echo channels while opening Surprise Trade.");
+            countdown = DistributionCountdown.StartFor(pkm, surpriseTrade: true, dist.CountdownSeconds, dist.CountdownNumbers, null, token);
+        }
+        await using var countdownScope = countdown;
+
         Log("Starting next Surprise Trade. Getting data...");
         await SetBoxPokemon(pkm, 0, 0, token, sav).ConfigureAwait(false);
 
@@ -1268,6 +1299,12 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         if (token.IsCancellationRequested)
             return PokeTradeResult.RoutineCancel;
 
+        if (countdown is not null)
+        {
+            await countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("Surprise Trade: countdown reached now.");
+        }
+
         Log("Confirming...");
         while (!await IsOnOverworld(OverworldOffset, token).ConfigureAwait(false))
             await Click(A, 0_800, token).ConfigureAwait(false);
@@ -1308,6 +1345,8 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         var SurprisePoke = await ReadSurpriseTradePokemon(token).ConfigureAwait(false);
 
         Log($"Found Surprise Trade partner: {TrainerName}-{TrainerTID}, Pokémon: {GameInfo.GetStrings("en").Species[SurprisePoke.Species]}");
+        if (countdown is not null && dist.CountdownPostsResult && SurprisePoke.Species != 0)
+            DistributionCountdown.Post(DistributionCountdown.Received(SurprisePoke, TrainerName));
 
         // Clear out the received trade data; we want to skip the trade animation.
         // The box slot locks have been removed prior to searching.

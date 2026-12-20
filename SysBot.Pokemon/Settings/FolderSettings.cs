@@ -15,6 +15,12 @@ public class FolderSettings : IDumper
     [Category(Files), Description("Source folder: where PKM files to distribute are selected from.")]
     public string DistributeFolder { get; set; } = string.Empty;
 
+    [Category(FeatureToggle), Description("When enabled, Surprise Trades pick from the Surprise Trade Folder instead of the DistributeFolder, so the two pools stay separate. Off, Surprise Trade uses the distribution pool."), DisplayName("Separate Surprise Trade Folder")]
+    public bool SeparateSurpriseTradeFolder { get; set; }
+
+    [Category(Files), Description("Source folder for Surprise Trades, used only when Separate Surprise Trade Folder is on. The DistributeFolder is never read for Surprise Trades while it is on."), DisplayName("Surprise Trade Folder")]
+    public string SurpriseTradeFolder { get; set; } = string.Empty;
+
     [Category(Files), Description("Destination folder: where all received PKM files are dumped to.")]
     public string DumpFolder { get; set; } = string.Empty;
 
@@ -40,6 +46,13 @@ public class FolderSettings : IDumper
             Directory.CreateDirectory(distribute);
         }
         DistributeFolder = distribute;
+
+        var surprise = Path.Combine(path, "surprise");
+        if (!Directory.Exists(SurpriseTradeFolder))
+        {
+            Directory.CreateDirectory(surprise);
+        }
+        SurpriseTradeFolder = surprise;
 
         var events = Path.Combine(path, "events");
         if (!Directory.Exists(EventsFolder))

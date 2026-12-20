@@ -34,6 +34,12 @@ public class PokemonPool<T>(BaseConfig Settings) : List<T>
         }
     }
 
+    /// <summary>
+    /// Whether anything in the pool may be Surprise Traded.
+    /// <see cref="GetRandomSurprise"/> loops forever, or throws on an empty pool, without one.
+    /// </summary>
+    public bool HasSurpriseCandidate => this.Any(pk => !DisallowRandomRecipientTrade(pk));
+
     public T GetRandomSurprise()
     {
         while (true)

@@ -180,6 +180,9 @@ public abstract class PokeBotRunner<T> : RecoverableBotRunner<PokeBotState>, IPo
         var pool = Hub.Ledy.Pool;
         if (!pool.Reload(Hub.Config.Folder.DistributeFolder))
             LogUtil.LogError("Hub", "Nothing to distribute for Empty Trade Queues!");
+
+        if (Hub.Config.Folder.SeparateSurpriseTradeFolder && !Hub.ReloadSurprisePool())
+            LogUtil.LogError("Hub", "Separate Surprise Trade Folder is enabled, but nothing was loaded from it!");
     }
 
     public PokeRoutineExecutorBase CreateBotFromConfig(PokeBotState cfg) => Factory.CreateBot(Hub, cfg);

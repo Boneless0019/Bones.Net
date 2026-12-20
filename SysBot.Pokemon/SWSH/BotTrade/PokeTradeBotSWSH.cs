@@ -673,7 +673,13 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
         await SetCurrentBox(0, token).ConfigureAwait(false);
         while (!token.IsCancellationRequested && Config.NextRoutineType == PokeRoutineType.SurpriseTrade)
         {
-            var pkm = hub.Ledy.Pool.GetRandomSurprise();
+            if (!hub.SurpriseSource.HasSurpriseCandidate)
+            {
+                Log("Surprise Trade pool has no eligible Pokémon. Waiting...");
+                await Task.Delay(5_000, token).ConfigureAwait(false);
+                continue;
+            }
+            var pkm = hub.SurpriseSource.GetRandomSurprise();
             await EnsureConnectedToYComm(OverworldOffset, hub.Config, token).ConfigureAwait(false);
             var _ = await PerformSurpriseTrade(sav, pkm, token).ConfigureAwait(false);
         }

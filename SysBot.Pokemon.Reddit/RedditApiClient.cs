@@ -30,6 +30,24 @@ namespace SysBot.Pokemon.Reddit
         private string _accessToken = string.Empty;
         private DateTimeOffset _expiresAt = DateTimeOffset.MinValue;
 
+        // Every reply and DM goes through one gate, so the trade notifier's
+        // fire-and-forget DMs respect MinSecondsBetweenActions too.
+        private readonly SemaphoreSlim _writeGate = new(1, 1);
+        private DateTimeOffset _lastWrite = DateTimeOffset.MinValue;
+
+        private async Task ThrottleWriteAsync(CancellationToken ct)
+        {
+            var min = Math.Max(1, _cfg.MinSecondsBetweenActions);
+            var since = DateTimeOffset.UtcNow - _lastWrite;
+            if (since.TotalSeconds < min)
+                await Task.Delay(TimeSpan.FromSeconds(min - since.TotalSeconds), ct).ConfigureAwait(false);
+            _lastWrite = DateTimeOffset.UtcNow;
+        }
+
+        /// <summary>Subject for a DM. Reddit rejects a blank one.</summary>
+        internal static string Subject(string? subject) =>
+            string.IsNullOrWhiteSpace(subject) ? "SysBot" : subject.Length > 100 ? subject[..100] : subject;
+
         public RedditApiClient(RedditSettings cfg)
         {
             _cfg = cfg;
@@ -144,15 +162,24 @@ namespace SysBot.Pokemon.Reddit
                 LogUtil.LogInfo($"[DRYRUN] Reply to {parentFullname}: {text}", nameof(RedditApiClient));
                 return;
             }
-            var req = await AuthedAsync(HttpMethod.Post, "https://oauth.reddit.com/api/comment", ct);
-            req.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                ["thing_id"] = parentFullname,
-                ["text"] = text
-            });
-            var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                LogUtil.LogError($"Reddit reply failed: {resp.StatusCode}", nameof(RedditApiClient));
+                await ThrottleWriteAsync(ct).ConfigureAwait(false);
+                using var req = await AuthedAsync(HttpMethod.Post, "https://oauth.reddit.com/api/comment", ct);
+                req.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["thing_id"] = parentFullname,
+                    ["text"] = text
+                });
+                using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                    LogUtil.LogError($"Reddit reply failed: {resp.StatusCode}", nameof(RedditApiClient));
+            }
+            finally
+            {
+                _writeGate.Release();
+            }
         }
 
         /// <summary>
@@ -161,21 +188,31 @@ namespace SysBot.Pokemon.Reddit
         /// </summary>
         public async Task SendDmAsync(string username, string subject, string text, CancellationToken ct)
         {
+            subject = Subject(subject);
             if (_cfg.DryRun)
             {
                 LogUtil.LogInfo($"[DRYRUN] DM to u/{username}: {subject} | {text}", nameof(RedditApiClient));
                 return;
             }
-            var req = await AuthedAsync(HttpMethod.Post, "https://oauth.reddit.com/api/compose", ct);
-            req.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+            try
             {
-                ["to"] = username,
-                ["subject"] = subject,
-                ["text"] = text
-            });
-            var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-            if (!resp.IsSuccessStatusCode)
-                LogUtil.LogError($"Reddit DM failed: {resp.StatusCode}", nameof(RedditApiClient));
+                await ThrottleWriteAsync(ct).ConfigureAwait(false);
+                using var req = await AuthedAsync(HttpMethod.Post, "https://oauth.reddit.com/api/compose", ct);
+                req.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["to"] = username,
+                    ["subject"] = subject,
+                    ["text"] = text
+                });
+                using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                    LogUtil.LogError($"Reddit DM failed: {resp.StatusCode}", nameof(RedditApiClient));
+            }
+            finally
+            {
+                _writeGate.Release();
+            }
         }
 
         /// <summary>

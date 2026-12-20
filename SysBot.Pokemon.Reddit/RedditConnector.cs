@@ -213,29 +213,14 @@ namespace SysBot.Pokemon.Reddit
                     return;
                 }
 
-                // Attempt to parse a user-provided link code
+                // Attempt to parse a user-provided link code. The code is only
+                // sent to the user once the request is actually queued (below).
                 int tradeCode;
                 bool userProvidedCode = TryParseTradeCodeFromFirstLine(cmdLine, prefix, out tradeCode);
                 if (!userProvidedCode)
                 {
                     // Generate a code using hub config range (respects MinTradeCode/MaxTradeCode)
                     tradeCode = _hub.Config.Trade.GetRandomTradeCode();
-                    var formatted = FormatTradeCode(tradeCode);
-                    await _api.SendDmAsync(username, "Your Trade Code",
-                        $"✅ I generated a trade code for you: **{formatted}**\n\nPlease search that code when I DM you that you are up next.", ct).ConfigureAwait(false);
-                    // If the request came from a public comment, also reply telling them to check DMs
-                    if (!isDm)
-                    {
-                        await _api.ReplyCommentAsync(replyFullname,
-                            "✅ Check your DMs — I sent you a generated link code for this trade.", ct).ConfigureAwait(false);
-                    }
-                }
-                else
-                {
-                    // Confirm the provided code via DM
-                    var formatted = FormatTradeCode(tradeCode);
-                    await _api.SendDmAsync(username, "Trade Code Confirmed",
-                        $"✅ Using your code: **{formatted}**", ct).ConfigureAwait(false);
                 }
 
                 // Extract the rest of the body (after the first line) as the Showdown set
@@ -264,6 +249,15 @@ namespace SysBot.Pokemon.Reddit
                     pkT = converted;
                 }
 
+                // Same checks the Discord trade commands make before queueing.
+                if (TradeRestrictions.IsUntradableHeld(pkT.Context, pkT.HeldItem))
+                {
+                    await ReplyAsync(isDm, username, replyFullname,
+                        $"❌ That held item can't be traded.{_cfg.Footer}", ct).ConfigureAwait(false);
+                    return;
+                }
+                pkT.ResetPartyStats();
+
                 // Derive a stable user ID salted with "reddit:" to avoid collisions with Discord IDs
                 var userId = StableUlongFromString($"reddit:{username}");
                 var trainer = new PokeTradeTrainerInfo(username, userId);
@@ -279,9 +273,18 @@ namespace SysBot.Pokemon.Reddit
                     return;
                 }
 
-                // Single confirmation — ReplyAsync sends a DM when isDm=true, or a public reply otherwise
-                await ReplyAsync(isDm, username, replyFullname,
-                    $"✅ Added to queue (position #{_hub.Queues.Info.Count}). I'll DM you when it's your turn.{_cfg.Footer}", ct).ConfigureAwait(false);
+                // The code always goes by DM, so a public comment never shows it.
+                var formatted = FormatTradeCode(tradeCode);
+                var codeLine = userProvidedCode
+                    ? $"✅ Using your code: **{formatted}**"
+                    : $"✅ I generated a trade code for you: **{formatted}**";
+                await _api.SendDmAsync(username, "Your Trade Code",
+                    $"{codeLine}\n\nAdded to queue (position #{_hub.Queues.Info.Count}). Search that code when I DM you that you are up next.{_cfg.Footer}", ct).ConfigureAwait(false);
+                if (!isDm)
+                {
+                    await _api.ReplyCommentAsync(replyFullname,
+                        "✅ Added to the queue. Check your DMs for your link code.", ct).ConfigureAwait(false);
+                }
                 return;
             }
         }
@@ -291,28 +294,12 @@ namespace SysBot.Pokemon.Reddit
         /// </summary>
         private async Task ReplyAsync(bool isDm, string username, string replyFullname, string msg, CancellationToken ct)
         {
-            await ThrottleAsync(ct).ConfigureAwait(false);
+            // Throttling is done in RedditApiClient for every write, notifier DMs included.
             if (isDm)
                 await _api.SendDmAsync(username, _cfg.Username, msg, ct).ConfigureAwait(false);
             else
                 await _api.ReplyCommentAsync(replyFullname, msg, ct).ConfigureAwait(false);
         }
-
-        /// <summary>
-        /// Rate-limit outgoing actions in live mode.  No-op when dry-run.
-        /// </summary>
-        private async Task ThrottleAsync(CancellationToken ct)
-        {
-            if (_cfg.DryRun)
-                return;
-            var min = Math.Max(1, _cfg.MinSecondsBetweenActions);
-            var since = DateTimeOffset.UtcNow - _lastAction;
-            if (since.TotalSeconds < min)
-                await Task.Delay(TimeSpan.FromSeconds(min - since.TotalSeconds), ct).ConfigureAwait(false);
-            _lastAction = DateTimeOffset.UtcNow;
-        }
-
-        private DateTimeOffset _lastAction = DateTimeOffset.MinValue;
 
         private bool IsAllowedSubreddit(string subreddit)
         {

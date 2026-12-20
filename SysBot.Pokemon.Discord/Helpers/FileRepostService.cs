@@ -278,7 +278,7 @@ internal static class FileRepostService
         var formPart = pk.Form > 0 ? $"-{pk.Form:D2}" : string.Empty;
         var shinyPart = pk.IsShiny ? " ★" : string.Empty;
         var raw = $"{pk.Species:D4}{formPart}{shinyPart} - {label} - {pk.EncryptionConstant:X8}{ext}";
-        var safe = Regex.Replace(raw, @"[^A-Za-z0-9._-s★]+", "_").Trim();
+        var safe = Regex.Replace(raw, @"[^A-Za-z0-9._ ★-]+", "_").Trim();
         return safe.Length > 100 ? safe[..100] : (string.IsNullOrWhiteSpace(safe) ? $"pokemon{ext}" : safe);
     }
 

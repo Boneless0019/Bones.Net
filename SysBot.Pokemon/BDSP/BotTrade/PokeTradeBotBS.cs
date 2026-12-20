@@ -524,6 +524,13 @@ public class PokeTradeBotBS : PokeRoutineExecutor8BS, ICountBot, ITradeBot, IDis
             await Click(PLUS, 0_600, token).ConfigureAwait(false);
             Hub.Config.Stream.EndEnterCode(this);
         }
+        else
+        {
+            // No code to enter, but other distribution bots still wait at the
+            // barrier for this one; skipping it stalls them until the timeout.
+            WaitAtBarrierIfApplicable(token);
+            if (token.IsCancellationRequested) return false;
+        }
         Log("Entering the Union Room.");
         TradeProgressChanged?.Invoke(42);
 

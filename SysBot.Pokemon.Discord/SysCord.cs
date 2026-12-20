@@ -685,6 +685,9 @@ public sealed partial class SysCord<T> where T : PKM, new()
             }
             else
             {
+                if (msg.Attachments.Count > 0 && await FileRepostService.TryHandleMessageAsync(msg, Hub.Config.Discord, _client.CurrentUser.Id).ConfigureAwait(false))
+                    return;
+
                 // In guilds, require mention-based invocation.
                 if (!msg.MentionedUsers.Any(u => u.Id == _client.CurrentUser.Id))
                     return;

@@ -77,6 +77,10 @@ public class DiscordSettings
 
     public AnnouncementSettingsCategory AnnouncementSettings { get; set; } = new();
 
+    [Category(Operation), Description("Settings for File Repost Cards (reposting uploaded Pokémon files as detail cards)."), DisplayName("File Repost Cards")]
+    [TypeConverter(typeof(ExpandableObjectConverter))]
+    public FileRepostSettings FileRepost { get; set; } = new();
+
     [Category(Startup), Description("Indicates the Discord presence status color only considering bots that are Trade-type."), DisplayName("Status Color Trade Change")]
     public bool BotColorStatusTradeOnly { get; set; } = true;
 

@@ -194,6 +194,8 @@ public class TradeQueueManager<T> where T : PKM, new()
     private List<Pictocodes> GetDistributionLGCode()
     {
         var cfg = Hub.Config.Distribution;
+        if (cfg.NoCodeDistribution)
+            return [Pictocodes.Pikachu, Pictocodes.Pikachu, Pictocodes.Pikachu];
         return [cfg.LGPEDistributionCode1, cfg.LGPEDistributionCode2, cfg.LGPEDistributionCode3];
     }
 }

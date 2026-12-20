@@ -22,6 +22,9 @@ public class DistributionSettings : ISynchronizationSetting
     [Category(Distribute), Description("Distribution Trade Link Code uses the Min and Max range rather than the fixed trade code."), DisplayName("Random Code")]
     public bool RandomCode { get; set; }
 
+    [Category(Distribute), Description("When enabled, distribution trades search without entering any link code (open trade). Overrides TradeCode and RandomCode for distribution trades."), DisplayName("No-Code Distribution")]
+    public bool NoCodeDistribution { get; set; }
+
     [Category(Distribute), Description("For BDSP, the distribution bot will go to a specific room and remain there until the bot is stopped."), DisplayName("Remain in Union Room")]
     public bool RemainInUnionRoomBDSP { get; set; } = true;
 

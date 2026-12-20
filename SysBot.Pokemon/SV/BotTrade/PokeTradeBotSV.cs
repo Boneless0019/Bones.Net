@@ -1362,6 +1362,14 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
         Log("Selecting Link Trade.");
         TradeProgressChanged?.Invoke(24);
         await Click(A, 1_500, token).ConfigureAwait(false);
+        if (poke.Type == PokeTradeType.Random && Hub.Config.Distribution.NoCodeDistribution)
+        {
+            Log("No-code distribution: opening the trade to anyone.");
+            await Click(X, 1_000, token).ConfigureAwait(false);
+            await Click(A, 0_500, token).ConfigureAwait(false);
+            return true;
+        }
+
         // Always clear Link Codes and enter a new one based on the current trade type
         await Click(X, 1_000, token).ConfigureAwait(false);
         await Click(PLUS, 1_000, token).ConfigureAwait(false);

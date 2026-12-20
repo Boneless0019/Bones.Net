@@ -184,13 +184,16 @@ public class TradeQueueManager<T> where T : PKM, new()
 
         var random = Hub.Ledy.Pool.GetRandomPoke();
         var code = cfg.RandomCode ? Hub.Config.Trade.GetRandomTradeCode() : cfg.TradeCode;
-        var lgcode = GetDefaultLGCode();
+        var lgcode = GetDistributionLGCode();
 
         var trainer = new PokeTradeTrainerInfo("Random Distribution");
         detail = new(random, trainer, PokeTradeHub<T>.LogNotifier, PokeTradeType.Random, code, false, lgcode);
         return true;
     }
 
-    private static List<Pictocodes> GetDefaultLGCode() =>
-        [Pictocodes.Pikachu, Pictocodes.Pikachu, Pictocodes.Pikachu];
+    private List<Pictocodes> GetDistributionLGCode()
+    {
+        var cfg = Hub.Config.Distribution;
+        return [cfg.LGPEDistributionCode1, cfg.LGPEDistributionCode2, cfg.LGPEDistributionCode3];
+    }
 }

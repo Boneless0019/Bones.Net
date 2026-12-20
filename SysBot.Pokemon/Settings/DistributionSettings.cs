@@ -39,6 +39,16 @@ public class DistributionSettings : ISynchronizationSetting
     [Category(Synchronize), Description("Link Trade: Using multiple distribution bots -- how long (seconds) a bot will wait for synchronization before continuing anyways."), DisplayName("Synchronize Timeout")]
     public double SynchronizeTimeout { get; set; } = 90;
 
+    // LGPE link codes are three picture stamps, not digits, so Trade Code does not apply.
+    [Category(Distribute), Description("LGPE only: the first picture stamp of the link code idle distribution trades use. LGPE codes are three stamps, not digits, so Trade Code does not apply to LGPE."), DisplayName("LGPE Distribution Code 1")]
+    public Pictocodes LGPEDistributionCode1 { get; set; } = Pictocodes.Pikachu;
+
+    [Category(Distribute), Description("LGPE only: the second picture stamp of the link code idle distribution trades use."), DisplayName("LGPE Distribution Code 2")]
+    public Pictocodes LGPEDistributionCode2 { get; set; } = Pictocodes.Pikachu;
+
+    [Category(Distribute), Description("LGPE only: the third picture stamp of the link code idle distribution trades use."), DisplayName("LGPE Distribution Code 3")]
+    public Pictocodes LGPEDistributionCode3 { get; set; } = Pictocodes.Pikachu;
+
     [Category(Distribute), Description("Distribution Trade Link Code."), DisplayName("Trade Code")]
     public int TradeCode { get; set; } = 7196;
 

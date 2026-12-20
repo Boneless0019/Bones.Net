@@ -25,6 +25,9 @@ public class DistributionSettings : ISynchronizationSetting
     [Category(Distribute), Description("When enabled, distribution trades search without entering any link code (open trade). Overrides TradeCode and RandomCode for distribution trades."), DisplayName("No-Code Distribution")]
     public bool NoCodeDistribution { get; set; }
 
+    [Category(Distribute), Description("SWSH and SV: when no one is queued, do Surprise Trades instead of waiting, from the distribution pool or, with Separate Surprise Trade Folder on, the Surprise Trade Folder. On SV with Distribute While Idle also on, idle time alternates between a distribution Link Trade and a Surprise Trade. Stops as soon as a queued trade arrives."), DisplayName("Surprise Trade While Idle")]
+    public bool SurpriseTradeWhileIdle { get; set; }
+
     [Category(Distribute), Description("For BDSP, the distribution bot will go to a specific room and remain there until the bot is stopped."), DisplayName("Remain in Union Room")]
     public bool RemainInUnionRoomBDSP { get; set; } = true;
 

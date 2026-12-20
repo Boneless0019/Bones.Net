@@ -158,6 +158,14 @@ public class PokeTradeBotSWSH(PokeTradeHub<PK8> hub, PokeBotState config) : Poke
             var (detail, priority) = GetTradeData(type);
             if (detail is null)
             {
+                if (hub.Config.Distribution.SurpriseTradeWhileIdle && hub.SurpriseSource.HasSurpriseCandidate)
+                {
+                    var surprise = hub.SurpriseSource.GetRandomSurprise();
+                    await EnsureConnectedToYComm(OverworldOffset, hub.Config, token).ConfigureAwait(false);
+                    _ = await PerformSurpriseTrade(sav, surprise, token).ConfigureAwait(false);
+                    continue;
+                }
+
                 await WaitForQueueStep(waitCounter++, token).ConfigureAwait(false);
                 continue;
             }

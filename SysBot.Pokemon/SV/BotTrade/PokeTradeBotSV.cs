@@ -51,6 +51,13 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
     // Stores whether we returned all the way to the overworld, which repositions the cursor.
     private bool StartFromOverworld = true;
 
+    // a Surprise Trade that is deposited but not yet matched.
+    // SV keeps it searching after you leave the portal, so the bot must not
+    // re-enter Surprise Trade (or overwrite Box 1 Slot 1) until it completes.
+    private uint PendingSurprisePid;
+    private bool SurprisePending;
+    private DateTime PendingSurpriseSince;
+
     private ulong TradePartnerNIDOffset;
 
     private ulong TradePartnerOfferedOffset;
@@ -495,15 +502,49 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
     {
         var type = Config.CurrentRoutineType;
         int waitCounter = 0;
+        var surpriseTurn = false;
         await SetCurrentBox(0, token).ConfigureAwait(false);
         while (!token.IsCancellationRequested && Config.NextRoutineType == type)
         {
-            var (detail, priority) = GetTradeData(type);
-            if (detail is null)
+            // while a deposited Surprise Trade is searching, queued
+            // requests stay in the queue (Box 1 Slot 1 is in use) until it
+            // finishes or SurpriseHoldLimit runs out.
+            if (SurprisePending)
             {
-                await WaitForQueueStep(waitCounter++, token).ConfigureAwait(false);
+                waitCounter = 0;
+                _ = await CheckPendingSurpriseTrade(token).ConfigureAwait(false);
                 continue;
             }
+
+            var (detail, priority) = GetTradeData(type);
+
+            // (SV Surprise Trade, from the BonesBot fork): with
+            // Surprise Trade While Idle on, the bot Surprise Trades whenever
+            // nobody is queued. If Distribute While Idle is also on, idle time
+            // alternates between one distribution Link Trade and one Surprise
+            // Trade, so neither starves the other. Queued requests always come
+            // first; the loop re-checks the queue after every Surprise Trade.
+            // While a deposited Surprise Trade is still searching, idle time
+            // only checks on it, because a distribution trade would overwrite
+            // Box 1 Slot 1.
+            var idleDistribution = detail is { Type: PokeTradeType.Random };
+            if (detail is null || (idleDistribution && (surpriseTurn || SurprisePending)))
+            {
+                if (Hub.Config.Distribution.SurpriseTradeWhileIdle && Hub.SurpriseSource.HasSurpriseCandidate)
+                {
+                    surpriseTurn = false;
+                    waitCounter = 0;
+                    var surprise = Hub.SurpriseSource.GetRandomSurprise();
+                    _ = await PerformSurpriseTradeSV(sav, surprise, token).ConfigureAwait(false);
+                    continue;
+                }
+                if (detail is null)
+                {
+                    await WaitForQueueStep(waitCounter++, token).ConfigureAwait(false);
+                    continue;
+                }
+            }
+            surpriseTurn = idleDistribution;
             waitCounter = 0;
 
             detail.IsProcessing = true;
@@ -896,6 +937,418 @@ public class PokeTradeBotSV(PokeTradeHub<PK9> Hub, PokeBotState Config) : PokeRo
     private void OnConnectionSuccess()
     {
         ConnectionSuccess?.Invoke(this, EventArgs.Empty);
+    }
+
+    // SV Surprise Trade, reworked on 2026-12-15 from watching the
+    // Switch over sys-botbase. The flow is:
+    //  1. Put the Pokémon in Box 1 Slot 1, open the Poké Portal and move the
+    //     cursor until the screen shows the Surprise Trade row highlighted. The
+    //     portal does not always open on the same row, so no fixed number of
+    //     presses is safe, and the bot never presses A on a row it hasn't read.
+    //  2. Deposit, then mark the trade pending at once and leave the portal.
+    //  3. While pending, queued requests wait (up to SurpriseHoldLimit), so
+    //     nothing else writes Box 1 Slot 1. Each idle turn checks Box 1 Slot 1
+    //     and the screen. When the green check shows at the top right, a partner
+    //     was found and the trade only finishes back in the portal, so the bot
+    //     goes back in, opens Surprise Trade and waits for Box 1 Slot 1 to change.
+    //  4. A trade counts as done only when Box 1 Slot 1 changes. What arrived is
+    //     logged and dumped before the slot is used again.
+    // Screen reads need Windows (System.Drawing). Elsewhere the bot falls back
+    // to the old three presses down and to watching Box 1 Slot 1 only.
+    private async Task<PokeTradeResult> PerformSurpriseTradeSV(SAV9SV sav, PK9 pkm, CancellationToken token)
+    {
+        if (SurprisePending)
+            return await CheckPendingSurpriseTrade(token).ConfigureAwait(false);
+
+        Log($"Surprise Trade: putting {SurpriseName(pkm)} in Box 1 Slot 1.");
+        await SetBoxPokemonAbsolute(BoxStartOffset, pkm, token, sav).ConfigureAwait(false);
+        var submittedPID = pkm.PID;
+
+        if (StartFromOverworld && !await IsOnOverworld(OverworldOffset, token).ConfigureAwait(false))
+            await RecoverToOverworld(token).ConfigureAwait(false);
+
+        if (!await ConnectAndEnterPortalForSurpriseTrade(token).ConfigureAwait(false))
+        {
+            await RecoverToOverworld(token).ConfigureAwait(false);
+            StartFromOverworld = true;
+            return PokeTradeResult.RecoverStart;
+        }
+
+        // the optional countdown starts here, with the cursor on
+        // Surprise Trade, and counts while the bot opens the box and picks the
+        // Pokémon. The press that starts the search waits for "now".
+        await using var countdown = StartSurpriseCountdown(pkm, token);
+
+        Log("Surprise Trade: opening Surprise Trade.");
+        await Click(A, 2_000, token).ConfigureAwait(false);
+
+        if (token.IsCancellationRequested)
+            return PokeTradeResult.RoutineCancel;
+
+        // Wait for the Pokémon selection box to open (0x14).
+        var cnt = 0;
+        while (!await IsInBox(PortalOffset, token).ConfigureAwait(false))
+        {
+            await Task.Delay(0_500, token).ConfigureAwait(false);
+            if (++cnt > 20)
+            {
+                // A deposit that is still searching (for example from before a
+                // restart) opens no box. Treat it as pending and watch for it.
+                Log("Surprise Trade: the Pokémon box didn't open after 10 seconds. A Pokémon may already be searching, so watching Box 1 Slot 1 and the screen.");
+                MarkSurprisePending((await ReadPokemon(BoxStartOffset, BoxFormatSlotSize, token).ConfigureAwait(false)).PID);
+                await RecoverToOverworld(token).ConfigureAwait(false);
+                StartFromOverworld = true;
+                return PokeTradeResult.RecoverStart;
+            }
+        }
+        await Task.Delay(1_000 + Hub.Config.Timings.ExtraTimeOpenBox, token).ConfigureAwait(false);
+
+        Log("Surprise Trade: picking Box 1 Slot 1.");
+        await Click(A, 0_700, token).ConfigureAwait(false);
+
+        if (token.IsCancellationRequested)
+            return PokeTradeResult.RoutineCancel;
+
+        // with the countdown on, the search starts on "now".
+        if (countdown is not null)
+        {
+            await countdown.UntilNowAsync().ConfigureAwait(false);
+            Log("Surprise Trade: countdown reached now.");
+        }
+
+        // Press A through the confirmation dialogs until the box closes.
+        Log("Surprise Trade: confirming the deposit.");
+        cnt = 0;
+        while (await IsInBox(PortalOffset, token).ConfigureAwait(false))
+        {
+            await Click(A, 0_800, token).ConfigureAwait(false);
+            if (++cnt > 20)
+            {
+                Log("Surprise Trade: couldn't confirm the deposit. A Pokémon is probably already searching, so watching Box 1 Slot 1 and the screen.");
+                MarkSurprisePending((await ReadPokemon(BoxStartOffset, BoxFormatSlotSize, token).ConfigureAwait(false)).PID);
+                await RecoverToOverworld(token).ConfigureAwait(false);
+                StartFromOverworld = true;
+                return PokeTradeResult.RecoverStart;
+            }
+        }
+
+        await Task.Delay(2_000, token).ConfigureAwait(false);
+        MarkSurprisePending(submittedPID);
+        Log($"Surprise Trade: deposited {SurpriseName(pkm)}. Searching for a partner; Discord requests wait until this trade finishes.");
+        if (!await IsOnOverworld(OverworldOffset, token).ConfigureAwait(false))
+            await RecoverToOverworld(token).ConfigureAwait(false);
+        StartFromOverworld = true;
+        return PokeTradeResult.Success;
+    }
+
+    // how long queued requests wait for a searching Surprise
+    // Trade before the bot stops waiting on it.
+    private static readonly TimeSpan SurpriseHoldLimit = TimeSpan.FromMinutes(5);
+
+    private int LastPendingLogMinute;
+    private bool ScreenReadWarned;
+
+    // species, shiny mark and nickname, for the Surprise Trade log lines.
+    private static string SurpriseName(PK9 pk)
+    {
+        var species = GameInfo.GetStrings("en").Species[pk.Species];
+        var shiny = pk.IsShiny ? " (shiny)" : string.Empty;
+        return pk.IsNicknamed ? $"{species}{shiny} \"{pk.Nickname}\"" : species + shiny;
+    }
+
+    // after a trade, Box 1 Slot 1 holds what the partner sent.
+    // Log it and dump it before the slot is used again.
+    private async Task FinishSurpriseTrade(CancellationToken token)
+    {
+        var took = DateTime.UtcNow - PendingSurpriseSince;
+        SurprisePending = false;
+        TradeSettings.CountStatsSettings.AddCompletedSurprise();
+        var received = await ReadPokemon(BoxStartOffset, BoxFormatSlotSize, token).ConfigureAwait(false);
+        if (received.Species == 0)
+        {
+            Log($"Surprise Trade: done after {(int)took.TotalSeconds}s.");
+        }
+        else
+        {
+            Log($"Surprise Trade: done after {(int)took.TotalSeconds}s. Received {SurpriseName(received)} from {received.OriginalTrainerName}.");
+            EchoSurpriseResult(DistributionCountdown.Received(received, received.OriginalTrainerName));
+            if (DumpSetting.Dump)
+                DumpPokemon(DumpSetting.DumpFolder, "surprise", received);
+        }
+        StartFromOverworld = true;
+    }
+
+    // the countdown before a Surprise Trade, when Distribution
+    // Countdown is set to Surprise Trade or Both. Null when it is off.
+    private DistributionCountdown.Counting? StartSurpriseCountdown(PK9 pkm, CancellationToken token)
+    {
+        var cfg = Hub.Config.Distribution;
+        if (!DistributionCountdown.AppliesTo(cfg.DistributionCountdown, surpriseTrade: true))
+            return null;
+        Log($"Surprise Trade: counting down {DistributionCountdown.ClampLead(cfg.CountdownSeconds, cfg.CountdownNumbers)} seconds in the echo channels while opening Surprise Trade.");
+        var headline = DistributionCountdown.Headline(pkm, surpriseTrade: true, cfg.CountdownSeconds, cfg.CountdownNumbers, code: null);
+        var plan = DistributionCountdown.Plan(
+            headline,
+            DistributionCountdown.Now(surpriseTrade: true, code: null),
+            cfg.CountdownSeconds, cfg.CountdownNumbers);
+        var card = DistributionCountdown.HeadlineCard(pkm, surpriseTrade: true, cfg.CountdownSeconds, cfg.CountdownNumbers, code: null, headline);
+        return DistributionCountdown.Start(plan, DistributionCountdown.Poster(card), Task.Delay, token);
+    }
+
+    // with the Surprise Trade countdown on, says how it ended.
+    private void EchoSurpriseResult(string message)
+    {
+        var cfg = Hub.Config.Distribution;
+        if (cfg.CountdownPostsResult && DistributionCountdown.AppliesTo(cfg.DistributionCountdown, surpriseTrade: true))
+            DistributionCountdown.Post(message);
+    }
+
+    private void MarkSurprisePending(uint pid)
+    {
+        PendingSurprisePid = pid;
+        PendingSurpriseSince = DateTime.UtcNow;
+        LastPendingLogMinute = 0;
+        SurprisePending = true;
+    }
+
+    private async Task<bool> SurpriseSlotChanged(CancellationToken token)
+    {
+        var current = await ReadPokemon(BoxStartOffset, BoxFormatSlotSize, token).ConfigureAwait(false);
+        return current.PID != PendingSurprisePid;
+    }
+
+    // one check on a searching Surprise Trade, about 5 seconds.
+    private async Task<PokeTradeResult> CheckPendingSurpriseTrade(CancellationToken token)
+    {
+        var searching = DateTime.UtcNow - PendingSurpriseSince;
+        if (searching.TotalSeconds >= 60 && (int)searching.TotalSeconds / 60 != LastPendingLogMinute)
+        {
+            LastPendingLogMinute = (int)searching.TotalSeconds / 60;
+            Log($"Surprise Trade: still searching ({LastPendingLogMinute}m).");
+        }
+
+        if (await SurpriseSlotChanged(token).ConfigureAwait(false))
+        {
+            await Task.Delay(1_000, token).ConfigureAwait(false);
+            await FinishSurpriseTrade(token).ConfigureAwait(false);
+            return PokeTradeResult.Success;
+        }
+
+        if (await IsGreenCheckShown(token).ConfigureAwait(false) == true)
+        {
+            Log($"Surprise Trade: partner found after {(int)searching.TotalSeconds}s (green check). Going back to the Poké Portal to finish the trade.");
+            return await CollectSurpriseTrade(token).ConfigureAwait(false);
+        }
+
+        if (searching > SurpriseHoldLimit)
+        {
+            Log($"Surprise Trade: no partner after {(int)SurpriseHoldLimit.TotalMinutes} minutes. Opening Surprise Trade to check on it.");
+            return await CollectSurpriseTrade(token).ConfigureAwait(false);
+        }
+
+        for (var i = 0; i < 10; i++)
+        {
+            if (token.IsCancellationRequested)
+                return PokeTradeResult.RoutineCancel;
+            if (await SurpriseSlotChanged(token).ConfigureAwait(false))
+            {
+                await Task.Delay(1_000, token).ConfigureAwait(false);
+                await FinishSurpriseTrade(token).ConfigureAwait(false);
+                return PokeTradeResult.Success;
+            }
+            await Task.Delay(0_500, token).ConfigureAwait(false);
+        }
+        return PokeTradeResult.NoTrainerFound;
+    }
+
+    // goes back into Surprise Trade so a matched trade can finish,
+    // then waits for Box 1 Slot 1 to change. If the selection box opens instead,
+    // the game is no longer searching, so the pending deposit is cleared.
+    private async Task<PokeTradeResult> CollectSurpriseTrade(CancellationToken token)
+    {
+        if (!await ConnectAndEnterPortalForSurpriseTrade(token).ConfigureAwait(false))
+        {
+            await RecoverToOverworld(token).ConfigureAwait(false);
+            StartFromOverworld = true;
+            return PokeTradeResult.RecoverStart;
+        }
+
+        Log("Surprise Trade: opening Surprise Trade to finish the trade.");
+        await Click(A, 1_000, token).ConfigureAwait(false);
+
+        for (var waited = 0; waited < 60; waited++)
+        {
+            if (token.IsCancellationRequested)
+                return PokeTradeResult.RoutineCancel;
+
+            if (await SurpriseSlotChanged(token).ConfigureAwait(false))
+            {
+                // Let the trade animation and the received message play out.
+                await Task.Delay(3_000, token).ConfigureAwait(false);
+                await FinishSurpriseTrade(token).ConfigureAwait(false);
+                await RecoverToOverworld(token).ConfigureAwait(false);
+                return PokeTradeResult.Success;
+            }
+
+            if (await IsInBox(PortalOffset, token).ConfigureAwait(false))
+            {
+                Log("Surprise Trade: the Pokémon box opened, so the game isn't searching any more and nothing was received. Starting a new Surprise Trade.");
+                EchoSurpriseResult(DistributionCountdown.NoPartner);
+                SurprisePending = false;
+                await Click(B, 1_000, token).ConfigureAwait(false);
+                await RecoverToOverworld(token).ConfigureAwait(false);
+                StartFromOverworld = true;
+                return PokeTradeResult.NoTrainerFound;
+            }
+
+            // Dialogs before the trade starts need A; after 10 seconds keep nudging.
+            await Task.Delay(1_000, token).ConfigureAwait(false);
+            if (waited >= 10 && waited % 3 == 0)
+                await Click(A, 0_500, token).ConfigureAwait(false);
+        }
+
+        Log("Surprise Trade: nothing changed after 60 seconds in Surprise Trade. Going back to the overworld and stopping the wait, so queued requests can run.");
+        EchoSurpriseResult(DistributionCountdown.NoPartner);
+        SurprisePending = false;
+        await RecoverToOverworld(token).ConfigureAwait(false);
+        StartFromOverworld = true;
+        return PokeTradeResult.NoTrainerFound;
+    }
+
+    // screen reads from the 1280x720 JPEG that sys-botbase sends.
+    // Points and colours were measured on Bidoof-SV's screenshots on 2026-12-15:
+    // a highlighted portal row reads about 255,204,0, and the green check at the
+    // top right reads about 110,200,15 with a white tick. Returns null when the
+    // screen can't be read, so callers fall back to memory only.
+    private async Task<System.Drawing.Bitmap?> PeekScreen(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows())
+            return null;
+        try
+        {
+            var jpg = await SwitchConnection.PixelPeek(token).ConfigureAwait(false);
+            if (jpg is null || jpg.Length == 0)
+                return null;
+            using var ms = new MemoryStream(jpg);
+            using var img = System.Drawing.Image.FromStream(ms);
+            return new System.Drawing.Bitmap(img);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!ScreenReadWarned)
+            {
+                ScreenReadWarned = true;
+                Log($"Surprise Trade: couldn't read the screen ({ex.Message}). Using memory checks only.");
+            }
+            return null;
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static System.Drawing.Color ScreenAt(System.Drawing.Bitmap b, int x, int y)
+        => b.GetPixel(x * b.Width / 1280, y * b.Height / 720);
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static int CountMatches(System.Drawing.Bitmap b, (int X, int Y)[] points, Func<System.Drawing.Color, bool> match)
+        => points.Count(p => match(ScreenAt(b, p.X, p.Y)));
+
+    private static readonly (int X, int Y)[] SurpriseRowPoints = [(300, 398), (350, 410), (370, 422)];
+    private static readonly (int X, int Y)[] GreenCheckPoints = [(1222, 26), (1245, 40), (1233, 47)];
+
+    private async Task<bool?> IsSurpriseRowHighlighted(CancellationToken token)
+    {
+        using var b = await PeekScreen(token).ConfigureAwait(false);
+        if (b is null || !OperatingSystem.IsWindows())
+            return null;
+        return CountMatches(b, SurpriseRowPoints, c => c.R > 225 && c.G is >= 180 and <= 230 && c.B < 50) >= 2;
+    }
+
+    private async Task<bool?> IsGreenCheckShown(CancellationToken token)
+    {
+        using var b = await PeekScreen(token).ConfigureAwait(false);
+        if (b is null || !OperatingSystem.IsWindows())
+            return null;
+        var green = CountMatches(b, GreenCheckPoints, c => c.G > 170 && c.R is >= 75 and <= 150 && c.B < 70) >= 2;
+        var tick = ScreenAt(b, 1240, 31);
+        return green && tick.R > 210 && tick.G > 210 && tick.B > 200;
+    }
+
+    // Opens the Poké Portal and moves the cursor to Surprise Trade, checked on screen.
+    private async Task<bool> ConnectAndEnterPortalForSurpriseTrade(CancellationToken token)
+    {
+        if (!await IsOnOverworld(OverworldOffset, token).ConfigureAwait(false))
+            await RecoverToOverworld(token).ConfigureAwait(false);
+
+        Log("Surprise Trade: opening the Poké Portal.");
+        await Click(X, 1_000, token).ConfigureAwait(false);
+
+        if (await SwitchConnection.IsProgramRunning(LibAppletWeID, token).ConfigureAwait(false))
+        {
+            Log("News detected, will close once it's loaded!");
+            await Task.Delay(5_000, token).ConfigureAwait(false);
+            await Click(B, 2_000, token).ConfigureAwait(false);
+        }
+
+        // Navigate to Poké Portal in the X menu (same as ConnectAndEnterPortal).
+        await Click(DRIGHT, 0_300, token).ConfigureAwait(false);
+        await PressAndHold(DDOWN, 1_000, 1_000, token).ConfigureAwait(false);
+        await Click(DUP, 0_200, token).ConfigureAwait(false);
+        await Click(DUP, 0_200, token).ConfigureAwait(false);
+        await Click(DUP, 0_200, token).ConfigureAwait(false);
+        await Click(A, 1_000, token).ConfigureAwait(false);
+
+        var attempts = 0;
+        while (!await IsInPokePortal(PortalOffset, token).ConfigureAwait(false))
+        {
+            await Task.Delay(0_500, token).ConfigureAwait(false);
+            if (++attempts > 20)
+            {
+                Log("Surprise Trade: the Poké Portal didn't load after 10 seconds. Trying again.");
+                return false;
+            }
+        }
+        await Task.Delay(2_000 + Hub.Config.Timings.ExtraTimeLoadPortal, token).ConfigureAwait(false);
+
+        if (!await ConnectToOnline(Hub.Config, token).ConfigureAwait(false))
+        {
+            Log("Surprise Trade: couldn't connect online. Trying again.");
+            return false;
+        }
+
+        if (await SwitchConnection.IsProgramRunning(LibAppletWeID, token).ConfigureAwait(false))
+        {
+            Log("News detected, will close once it's loaded!");
+            await Task.Delay(5_000, token).ConfigureAwait(false);
+            await Click(B, 2_000 + Hub.Config.Timings.ExtraTimeLoadPortal, token).ConfigureAwait(false);
+        }
+
+        // The list wraps: Union Circle, Tera Raid Battle, Link Trade, Surprise
+        // Trade, Link Battle, Battle Stadium, Mystery Gift. It usually opens on
+        // Union Circle but sometimes on Surprise Trade, so read the screen and
+        // press down until the Surprise Trade row is highlighted.
+        for (var presses = 0; presses <= 7; presses++)
+        {
+            var onRow = await IsSurpriseRowHighlighted(token).ConfigureAwait(false);
+            if (onRow is null)
+            {
+                Log("Surprise Trade: can't read the screen, so moving down 3 from Union Circle.");
+                await Click(DDOWN, 0_300, token).ConfigureAwait(false);
+                await Click(DDOWN, 0_300, token).ConfigureAwait(false);
+                await Click(DDOWN, 0_300, token).ConfigureAwait(false);
+                StartFromOverworld = false;
+                return true;
+            }
+            if (onRow == true)
+            {
+                Log($"Surprise Trade: cursor is on Surprise Trade (checked on screen after {presses} press{(presses == 1 ? "" : "es")} down).");
+                StartFromOverworld = false;
+                return true;
+            }
+            await Click(DDOWN, 0_600, token).ConfigureAwait(false);
+        }
+
+        Log("Surprise Trade: couldn't find the Surprise Trade row on screen. Going back to try again.");
+        return false;
     }
 
     private async Task<PokeTradeResult> PerformBatchTrade(SAV9SV sav, PokeTradeDetail<PK9> poke, CancellationToken token)
